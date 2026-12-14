@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Cadastre Photos</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cadastre">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{--bg:#f3f1ea;--ink:#1d2a22;--accent:#2f6b4f;--line:#c9c4b4;box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:"Avenir Next",system-ui,sans-serif;color:var(--ink)}
+#map{position:absolute;inset:0}
+.bar{position:absolute;left:0;right:0;z-index:1000;display:flex;gap:8px;padding:10px 12px;pointer-events:none}
+.bar>*{pointer-events:auto}
+.top{top:0;padding-top:calc(10px + env(safe-area-inset-top,0px));justify-content:space-between}
+.bottom{bottom:0;padding-bottom:calc(14px + env(safe-area-inset-bottom,0px));justify-content:center;align-items:center}
+button{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:10px;padding:10px 14px;font-weight:600}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.shoot{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:16px 28px;font-size:17px;box-shadow:0 2px 10px rgba(0,0,0,.3)}
+.round{width:48px;height:48px;border-radius:50%;padding:0}
+#toast{position:absolute;z-index:1100;left:50%;bottom:calc(90px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 14px;border-radius:10px;font-size:14px;max-width:85%;display:none;text-align:center}
+.pop img{width:100%;border-radius:6px;display:block;margin-bottom:6px}
+.pop small{display:block;margin-bottom:8px;color:#555}
+.pop a,.pop button{font-size:14px;padding:7px 10px;margin-right:6px}
+.pin{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.5)}
+.me{width:14px;height:14px;border-radius:50%;background:#1e6fe0;border:3px solid #fff;box-shadow:0 0 0 2px rgba(30,111,224,.35)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="bar top">
+  <button id="layer" aria-label="Changer le fond de carte">Fond : plan</button>
+  <button id="export" aria-label="Exporter les points">Exporter</button>
+</div>
+<div class="bar bottom">
+  <button class="round" id="locate" aria-label="Ma position">&#9678;</button>
+  <button class="shoot" id="shoot">Photographier ici</button>
+</div>
+<input type="file" id="file" accept="image/*" capture="environment" hidden>
+<div id="toast" role="status"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const geo=(layer,fmt,style)=>"https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER="+layer+"&STYLE="+style+"&TILEMATRIXSET=PM&FORMAT="+fmt+"&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}";
+const attr='&copy; IGN / Etalab';
+const bases=[
+  {name:"plan",layer:L.tileLayer(geo("GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2","image/png","normal"),{maxNativeZoom:18,maxZoom:21,attribution:attr})},
+  {name:"photo aérienne",layer:L.tileLayer(geo("ORTHOIMAGERY.ORTHOPHOTOS","image/jpeg","normal"),{maxNativeZoom:19,maxZoom:21,attribution:attr})}
+];
+const cadastre=L.tileLayer(geo("CADASTRALPARCELS.PARCELLAIRE_EXPRESS","image/png","PCI%20vecteur"),{maxNativeZoom:19,maxZoom:21,opacity:.9});
+const map=L.map("map",{zoomControl:false,center:[46.6,2.5],zoom:6});
+let bi=0; bases[0].layer.addTo(map); cadastre.addTo(map);
+$("layer").onclick=()=>{map.removeLayer(bases[bi].layer);bi=(bi+1)%2;bases[bi].layer.addTo(map).bringToBack();$("layer").textContent="Fond : "+bases[bi].name};
+
+function toast(t,ms=3500){const e=$("toast");e.textContent=t;e.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display="none",ms)}
+
+// Base de données locale (IndexedDB)
+let db;
+const open=indexedDB.open("cadastre-photos",1);
+open.onupgradeneeded=()=>open.result.createObjectStore("p",{keyPath:"id",autoIncrement:true});
+open.onsuccess=()=>{db=open.result;db.transaction("p").objectStore("p").getAll().onsuccess=e=>e.target.result.forEach(addMarker);fitAll()};
+open.onerror=()=>toast("Stockage indisponible : les photos ne seront pas conservées.");
+const store=m=>db.transaction("p",m).objectStore("p");
+
+const markers={};
+function addMarker(p){
+  const m=L.marker([p.lat,p.lng],{icon:L.divIcon({className:"",html:'<div class="pin"></div>',iconSize:[18,18]})}).addTo(map);
+  m.bindPopup(()=>{
+    const d=document.createElement("div");d.className="pop";
+    const when=new Date(p.date).toLocaleString("fr-FR");
+    d.innerHTML='<img src="'+p.img+'" alt="Photo prise le '+when+'"><small>'+when+'<br>'+p.lat.toFixed(6)+', '+p.lng.toFixed(6)+(p.acc?' (±'+Math.round(p.acc)+' m)':' (approx.)')+'</small>';
+    const a=document.createElement("a");a.href="https://maps.apple.com/?ll="+p.lat+","+p.lng;a.textContent="Itinéraire";
+    const b=document.createElement("button");b.textContent="Supprimer";
+    b.onclick=()=>{if(confirm("Supprimer cette photo ?")){store("readwrite").delete(p.id);map.removeLayer(m)}};
+    d.append(a,b);return d;
+  },{minWidth:220});
+  markers[p.id]=m;
+}
+function fitAll(){const ps=Object.values(markers);if(ps.length)map.fitBounds(L.featureGroup(ps).getBounds().pad(.3),{maxZoom:18})}
+
+// Position
+let me;
+function locate(cb,fail){
+  navigator.geolocation?navigator.geolocation.getCurrentPosition(cb,fail,{enableHighAccuracy:true,timeout:12000,maximumAge:0}):fail&&fail();
+}
+$("locate").onclick=()=>locate(p=>{
+  const ll=[p.coords.latitude,p.coords.longitude];
+  if(me)map.removeLayer(me);
+  me=L.marker(ll,{icon:L.divIcon({className:"",html:'<div class="me"></div>',iconSize:[14,14]}),interactive:false}).addTo(map);
+  map.setView(ll,19);
+},()=>toast("Position introuvable. Autorisez la localisation dans Réglages > Safari."));
+
+// Photo
+$("shoot").onclick=()=>$("file").click();
+$("file").onchange=e=>{
+  const f=e.target.files[0];if(!f)return;e.target.value="";
+  toast("Lecture de la position…",15000);
+  locate(p=>save(f,p.coords.latitude,p.coords.longitude,p.coords.accuracy),()=>{
+    const c=map.getCenter();save(f,c.lat,c.lng,0);toast("GPS indisponible : photo placée au centre de la carte.");
+  });
+};
+function save(file,lat,lng,acc){
+  const img=new Image();
+  img.onload=()=>{
+    const s=Math.min(1,1280/Math.max(img.width,img.height)),c=document.createElement("canvas");
+    c.width=img.width*s;c.height=img.height*s;c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+    const p={lat,lng,acc,date:Date.now(),img:c.toDataURL("image/jpeg",.8)};
+    store("readwrite").add(p).onsuccess=ev=>{p.id=ev.target.result;addMarker(p);map.setView([lat,lng],19);markers[p.id].openPopup();if(acc)toast("Photo enregistrée");};
+    URL.revokeObjectURL(img.src);
+  };
+  img.src=URL.createObjectURL(file);
+}
+
+// Export GeoJSON
+$("export").onclick=()=>{
+  store("readonly").getAll().onsuccess=e=>{
+    const g={type:"FeatureCollection",features:e.target.result.map(p=>({type:"Feature",geometry:{type:"Point",coordinates:[p.lng,p.lat]},properties:{date:new Date(p.date).toISOString(),precision_m:p.acc,photo:p.img}}))};
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(g)],{type:"application/geo+json"}));
+    a.download="points-photos.geojson";a.click();
+  };
+};
+</script>
+</body>
+</html>
